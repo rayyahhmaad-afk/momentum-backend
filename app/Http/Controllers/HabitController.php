@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Habit;
 use App\Models\HabitCompletion;
 use Illuminate\Http\Request;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class HabitController extends Controller
 {
@@ -12,14 +14,49 @@ class HabitController extends Controller
     {
         $today = $request->query('date', date('Y-m-d'));
 
-        $habits = $request->user()->habits()->with(['completions' => function($query) use ($today) {
-            $query->where('completed_date', $today);
-        }])->get();
+        $habits = $request->user()->habits()->with('completions')->get();
 
-        // Transform to include a boolean 'completed_today'
-        $habits->transform(function ($habit) {
-            $habit->completed_today = $habit->completions->isNotEmpty();
-            unset($habit->completions); // hide relations if needed, or keep it
+        $habits->transform(function ($habit) use ($today) {
+            // completed today?
+            $habit->completed_today = $habit->completions
+                ->where('completed_date', $today)
+                ->isNotEmpty();
+
+            // completion_rate: % of days since creation that habit was completed
+            $createdAt   = Carbon::parse($habit->created_at);
+            $totalDays   = max(1, $createdAt->diffInDays(Carbon::today()) + 1);
+            $totalDone   = $habit->completions->count();
+            $habit->completion_rate = min(100, round(($totalDone / $totalDays) * 100));
+
+            // streak: consecutive days ending today (or yesterday)
+            $dates = $habit->completions
+                ->pluck('completed_date')
+                ->map(fn($d) => Carbon::parse($d)->toDateString())
+                ->toArray();
+
+            $streak    = 0;
+            $checkDate = Carbon::today();
+
+            if (in_array($checkDate->toDateString(), $dates)) {
+                $streak++;
+                $checkDate->subDay();
+                while (in_array($checkDate->toDateString(), $dates)) {
+                    $streak++;
+                    $checkDate->subDay();
+                }
+            } elseif (in_array(Carbon::yesterday()->toDateString(), $dates)) {
+                $checkDate = Carbon::yesterday();
+                $streak++;
+                $checkDate->subDay();
+                while (in_array($checkDate->toDateString(), $dates)) {
+                    $streak++;
+                    $checkDate->subDay();
+                }
+            }
+
+            $habit->streak = $streak;
+
+            unset($habit->completions);
             return $habit;
         });
 
@@ -38,14 +75,15 @@ class HabitController extends Controller
             'color' => $request->color,
         ]);
 
-        $habit->completed_today = false;
+        $habit->completed_today   = false;
+        $habit->completion_rate   = 0;
+        $habit->streak            = 0;
 
         return response()->json($habit, 201);
     }
 
     public function update(Request $request, Habit $habit)
     {
-        // Ensure user owns the habit
         if ($habit->user_id !== $request->user()->id) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
@@ -60,7 +98,7 @@ class HabitController extends Controller
             'color' => $request->color,
         ]);
 
-        return response()->json($habit);
+        return response()->json($habit->fresh());
     }
 
     public function destroy(Request $request, Habit $habit)
@@ -70,7 +108,6 @@ class HabitController extends Controller
         }
 
         $habit->delete();
-
         return response()->json(['message' => 'Deleted successfully']);
     }
 
@@ -80,18 +117,53 @@ class HabitController extends Controller
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        $date = $request->input('date', date('Y-m-d'));
-
+        $date       = $request->input('date', date('Y-m-d'));
         $completion = $habit->completions()->where('completed_date', $date)->first();
 
         if ($completion) {
-            // Already completed, so uncheck it
             $completion->delete();
-            return response()->json(['completed' => false, 'date' => $date]);
+            $completed = false;
         } else {
-            // Not completed, so check it
             $habit->completions()->create(['completed_date' => $date]);
-            return response()->json(['completed' => true, 'date' => $date]);
+            $completed = true;
         }
+
+        // Recalculate streak and completion_rate
+        $createdAt   = Carbon::parse($habit->created_at);
+        $totalDays   = max(1, $createdAt->diffInDays(Carbon::today()) + 1);
+        $totalDone   = $habit->completions()->count();
+        $completion_rate = min(100, round(($totalDone / $totalDays) * 100));
+
+        $dates = $habit->completions()
+            ->pluck('completed_date')
+            ->map(fn($d) => Carbon::parse($d)->toDateString())
+            ->toArray();
+
+        $streak    = 0;
+        $checkDate = Carbon::today();
+
+        if (in_array($checkDate->toDateString(), $dates)) {
+            $streak++;
+            $checkDate->subDay();
+            while (in_array($checkDate->toDateString(), $dates)) {
+                $streak++;
+                $checkDate->subDay();
+            }
+        } elseif (in_array(Carbon::yesterday()->toDateString(), $dates)) {
+            $checkDate = Carbon::yesterday();
+            $streak++;
+            $checkDate->subDay();
+            while (in_array($checkDate->toDateString(), $dates)) {
+                $streak++;
+                $checkDate->subDay();
+            }
+        }
+
+        return response()->json([
+            'completed' => $completed,
+            'date' => $date,
+            'streak' => $streak,
+            'completion_rate' => $completion_rate,
+        ]);
     }
 }

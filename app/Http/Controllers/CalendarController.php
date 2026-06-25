@@ -11,11 +11,15 @@ class CalendarController extends Controller
     {
         $user = $request->user();
         
-        $year = $request->query('year', Carbon::now()->year);
-        $month = $request->query('month', Carbon::now()->month);
+        $startDate = $request->query('start_date');
+        $endDate = $request->query('end_date');
 
-        $startDate = Carbon::create($year, $month, 1)->startOfMonth()->toDateString();
-        $endDate = Carbon::create($year, $month, 1)->endOfMonth()->toDateString();
+        if (!$startDate || !$endDate) {
+            $year = $request->query('year', Carbon::now()->year);
+            $month = $request->query('month', Carbon::now()->month);
+            $startDate = Carbon::create($year, $month, 1)->startOfMonth()->toDateString();
+            $endDate = Carbon::create($year, $month, 1)->endOfMonth()->toDateString();
+        }
 
         // Fetch Tasks with deadline in this month
         $tasks = $user->tasks()

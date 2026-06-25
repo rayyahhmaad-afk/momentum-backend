@@ -16,15 +16,17 @@ class TaskController extends Controller
     public function store(Request $request)
     {
         $request->validate([
-            'title' => 'required|string|max:255',
+            'title'    => 'required|string|max:255',
             'deadline' => 'nullable|date',
-            'status' => 'nullable|in:Todo,Done',
+            'status'   => 'nullable|in:Todo,In Progress,Done',
+            'priority' => 'nullable|in:low,medium,high',
         ]);
 
         $task = $request->user()->tasks()->create([
-            'title' => $request->title,
-            'deadline' => $request->deadline,
-            'status' => $request->status ?? 'Todo',
+            'title'    => $request->title,
+            'deadline' => $request->deadline ?: null,
+            'status'   => $request->status   ?? 'Todo',
+            'priority' => $request->priority  ?? 'medium',
         ]);
 
         return response()->json($task, 201);
@@ -37,18 +39,20 @@ class TaskController extends Controller
         }
 
         $request->validate([
-            'title' => 'required|string|max:255',
+            'title'    => 'required|string|max:255',
             'deadline' => 'nullable|date',
-            'status' => 'nullable|in:Todo,Done',
+            'status'   => 'nullable|in:Todo,In Progress,Done',
+            'priority' => 'nullable|in:low,medium,high',
         ]);
 
         $task->update([
-            'title' => $request->title,
-            'deadline' => $request->deadline,
-            'status' => $request->status ?? $task->status,
+            'title'    => $request->title,
+            'deadline' => $request->deadline ?: null,
+            'status'   => $request->status   ?? $task->status,
+            'priority' => $request->priority  ?? $task->priority,
         ]);
 
-        return response()->json($task);
+        return response()->json($task->fresh());
     }
 
     public function destroy(Request $request, Task $task)
@@ -61,15 +65,25 @@ class TaskController extends Controller
         return response()->json(['message' => 'Deleted successfully']);
     }
 
+    /**
+     * Cycle: Todo -> In Progress -> Done -> Todo
+     */
     public function toggle(Request $request, Task $task)
     {
         if ($task->user_id !== $request->user()->id) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        $task->status = $task->status === 'Done' ? 'Todo' : 'Done';
+        $next = match ($task->status) {
+            'Todo'        => 'In Progress',
+            'In Progress' => 'Done',
+            'Done'        => 'Todo',
+            default       => 'Todo',
+        };
+
+        $task->status = $next;
         $task->save();
 
-        return response()->json($task);
+        return response()->json($task->fresh());
     }
 }

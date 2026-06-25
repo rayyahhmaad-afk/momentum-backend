@@ -10,26 +10,26 @@ class DashboardController extends Controller
 {
     public function metrics(Request $request)
     {
-        $user = $request->user();
+        $user  = $request->user();
         $today = Carbon::today()->toDateString();
 
-        // Basic Counts
-        $totalHabits = $user->habits()->count();
-        $habitsToday = $user->habits()->whereHas('completions', function($query) use ($today) {
-            $query->where('completed_date', $today);
+        // ── Basic Counts ─────────────────────────────────────
+        $totalHabits  = $user->habits()->count();
+        $habitsToday  = $user->habits()->whereHas('completions', function ($q) use ($today) {
+            $q->where('completed_date', $today);
         })->count();
 
-        $tasksTodo = $user->tasks()->where('status', 'Todo')->count();
-        $tasksDone = $user->tasks()->where('status', 'Done')->count();
-        $totalTasks = $tasksTodo + $tasksDone;
+        $tasksTodo   = $user->tasks()->where('status', 'Todo')->count();
+        $tasksInProg = $user->tasks()->where('status', 'In Progress')->count();
+        $tasksDone   = $user->tasks()->where('status', 'Done')->count();
+        $totalTasks  = $tasksTodo + $tasksInProg + $tasksDone;
 
-        // Progress Percentage
-        $totalItems = $totalHabits + $totalTasks;
+        // ── Progress Percentage ──────────────────────────────
+        $totalItems     = $totalHabits + $totalTasks;
         $completedItems = $habitsToday + $tasksDone;
-        $progressPercentage = $totalItems > 0 ? round(($completedItems / $totalItems) * 100) : 0;
+        $progressPct    = $totalItems > 0 ? round(($completedItems / $totalItems) * 100) : 0;
 
-        // Calculate Streak
-        // Find all unique dates where user completed at least 1 habit
+        // ── Streak ───────────────────────────────────────────
         $completedDates = DB::table('habit_completions')
             ->join('habits', 'habit_completions.habit_id', '=', 'habits.id')
             ->where('habits.user_id', $user->id)
@@ -37,70 +37,93 @@ class DashboardController extends Controller
             ->distinct()
             ->orderBy('completed_date', 'desc')
             ->pluck('completed_date')
+            ->map(fn($d) => Carbon::parse($d)->toDateString())
             ->toArray();
 
-        $streak = 0;
+        $streak    = 0;
         $checkDate = Carbon::today();
-        
-        // If today is not in completed dates, but yesterday is, the streak is still alive, 
-        // we just haven't completed today's yet.
-        // Let's iterate backwards.
-        $dateStrings = array_map(function($d) { return Carbon::parse($d)->toDateString(); }, $completedDates);
-        
-        if (in_array($today, $dateStrings)) {
-            // Completed today
+
+        if (in_array($today, $completedDates)) {
             $streak++;
             $checkDate->subDay();
-            while (in_array($checkDate->toDateString(), $dateStrings)) {
+            while (in_array($checkDate->toDateString(), $completedDates)) {
                 $streak++;
                 $checkDate->subDay();
             }
-        } else if (in_array($checkDate->subDay()->toDateString(), $dateStrings)) {
-            // Didn't complete today, but completed yesterday (streak alive but not updated for today)
+        } elseif (in_array(Carbon::yesterday()->toDateString(), $completedDates)) {
+            $checkDate = Carbon::yesterday();
             $streak++;
             $checkDate->subDay();
-            while (in_array($checkDate->toDateString(), $dateStrings)) {
+            while (in_array($checkDate->toDateString(), $completedDates)) {
                 $streak++;
                 $checkDate->subDay();
             }
         }
 
-        // Weekly Stats
+        // ── Weekly Stats ─────────────────────────────────────
         $weeklyStats = [];
         for ($i = 6; $i >= 0; $i--) {
             $date = Carbon::today()->subDays($i)->toDateString();
-            
-            $habitsDoneThatDay = DB::table('habit_completions')
+
+            $habitsDone = DB::table('habit_completions')
                 ->join('habits', 'habit_completions.habit_id', '=', 'habits.id')
                 ->where('habits.user_id', $user->id)
                 ->where('completed_date', $date)
                 ->count();
-                
-            $tasksDoneThatDay = DB::table('tasks')
+
+            $tasksDoneDay = DB::table('tasks')
                 ->where('user_id', $user->id)
                 ->where('status', 'Done')
-                // Assuming we want tasks created or updated that day. 
-                // A true historical tasks-done would require a completion date field on tasks. 
-                // Let's use updated_at for tasks completed that day.
                 ->whereDate('updated_at', $date)
                 ->count();
 
             $weeklyStats[] = [
-                'date' => Carbon::parse($date)->format('M d'),
-                'habits' => $habitsDoneThatDay,
-                'tasks' => $tasksDoneThatDay
+                'date'   => Carbon::parse($date)->format('M d'),
+                'habits' => $habitsDone,
+                'tasks'  => $tasksDoneDay,
             ];
         }
 
+        // ── Today's Habits (for dashboard list) ─────────────
+        $todaysHabits = $user->habits()
+            ->with(['completions' => fn($q) => $q->where('completed_date', $today)])
+            ->get()
+            ->map(function ($habit) {
+                return [
+                    'id'        => $habit->id,
+                    'title'     => $habit->title,
+                    'color'     => $habit->color,
+                    'completed' => $habit->completions->isNotEmpty(),
+                ];
+            });
+
+        // ── Pending Tasks (for dashboard list) ──────────────
+        $pendingTasks = $user->tasks()
+            ->whereIn('status', ['Todo', 'In Progress'])
+            ->orderBy('deadline')
+            ->limit(5)
+            ->get()
+            ->map(function ($task) {
+                return [
+                    'id'       => $task->id,
+                    'title'    => $task->title,
+                    'status'   => $task->status,
+                    'deadline' => $task->deadline,
+                    'priority' => $task->priority,
+                ];
+            });
+
         return response()->json([
-            'total_habits' => $totalHabits,
-            'habits_today' => $habitsToday,
-            'tasks_todo' => $tasksTodo,
-            'tasks_done' => $tasksDone,
-            'progress_percentage' => $progressPercentage,
-            'streak' => $streak,
-            'weekly_stats' => $weeklyStats,
-            'date' => $today
+            'total_habits'       => $totalHabits,
+            'habits_today'       => $habitsToday,
+            'tasks_todo'         => $tasksTodo + $tasksInProg,
+            'tasks_done'         => $tasksDone,
+            'progress_percentage'=> $progressPct,
+            'streak'             => $streak,
+            'weekly_stats'       => $weeklyStats,
+            'todays_habits'      => $todaysHabits,
+            'pending_tasks'      => $pendingTasks,
+            'date'               => $today,
         ]);
     }
 }
